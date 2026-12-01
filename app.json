@@ -13,6 +13,9 @@
     },
     "web": {
       "bundler": "metro"
+    },
+    "extra": {
+      "audioApiUrl": "http://localhost:8000"
     }
   }
 }
