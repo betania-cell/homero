@@ -5,14 +5,9 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
-    "assetBundlePatterns": [
-      "**/*"
-    ],
-    "experiments": {
-      "baseUrl": "/homero"
-    },
-    "web": {
-      "bundler": "metro"
-    }
+    "assetBundlePatterns": ["**/*"],
+    "experiments": { "baseUrl": "/homero" },
+    "web": { "bundler": "metro" },
+    "extra": { "audioApiUrl": "http://localhost:8000" }
   }
 }
