@@ -16,6 +16,19 @@
     },
     "android": {
       "package": "com.betaniacell.homero"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "a6fff039-8f9c-47a7-9e8f-e9afd9eac7ab"
+      }
+    },
+    "plugins": [
+      "expo-font",
+      "expo-splash-screen"
+    ],
+    "splash": {
+      "backgroundColor": "#000000",
+      "resizeMode": "contain"
     }
   }
 }
