@@ -1,38 +1,44 @@
 # Homero
 
-Aplicativo de música inspirado em serviços de prática e acompanhamento de acordes.
+Aplicativo Expo para organizar músicas locais, praticar acordes e reproduzir áudio sem conexão.
 
-## Visão geral
+## Recursos
 
-Este projeto é um MVP de interface para um app de música com:
-- busca por música, artista e tom
-- player com visual de acompanhamento de acordes
-- controle de capo, BPM e sessão de prática
-- biblioteca de repertório
-- ações rápidas e descoberta por estilo
+- Importação de arquivos de áudio do dispositivo e reprodução/pausa, navegação entre faixas, busca e remoção.
+- Biblioteca e contagem de sessões salvas localmente no aparelho.
+- Transposição dos acordes exibidos, ajuste de capotraste, repetição da faixa e metrônomo por vibração.
+- Análise de acordes no próprio aparelho para WAV PCM (8/16/24/32 bits) e WAV float de 32 bits, com segmentos estimados a cada dois segundos.
+- Controles de navegação entre Início, Biblioteca, Prática e Perfil.
+
+## Limitações conhecidas
+
+- MP3, M4A e outros formatos compatíveis podem ser reproduzidos, mas a análise offline atualmente aceita somente WAV PCM/float de 32 bits, até 30 MB. A análise usa espectro de frequências e estima tríades; áudio polifônico pode gerar acordes incorretos.
+- A biblioteca inclui somente os arquivos importados pelo usuário. O APK não inclui gravações de músicas.
+- Premium, conta e sincronização em nuvem não estão conectados e são indicados como indisponíveis no app.
+- O capotraste é uma indicação de prática; não altera o áudio.
 
 ## Tecnologias
 
-- React Native + Expo
-- TypeScript
-- Expo Web para visualização em navegador
+- React Native + Expo SDK 51
+- `expo-av` para reprodução local
+- `expo-document-picker` e `expo-file-system` para importar e guardar áudio
+- AsyncStorage para persistir biblioteca e sessões
 
 ## Como rodar
 
-1. Instale as dependências:
-   npm install
-2. Inicie a aplicação:
-   npm run web
-3. Para Android/iOS:
-   npm run android
-   npm run ios
+```sh
+npm ci
+npm run test:audio
+npx tsc --noEmit
+npm run web
+```
 
-## Estrutura principal
+Para executar no Android ou iOS:
 
-- `App.tsx`: interface principal
-- `package.json`: dependências e scripts
-- `app.json`: configuração do Expo
+```sh
+npx expo install --fix
+npm run android
+npm run ios
+```
 
-## Objetivo
-
-Demonstrar um MVP visual e funcional de uma app de música com estética parecida ao Chorda, adaptado para web e mobile.
+O workflow **Gerar APK (Android)** compila um APK de release em GitHub Actions. Após alterações nativas/de dependências, gere um APK novo para incluir os módulos Expo.
