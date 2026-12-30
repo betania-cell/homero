@@ -15,11 +15,12 @@ export const QUALITIES = {
   m7: { intervals: [0, 3, 7, 10], penalty: 0.012, br: 'm7', intl: 'm7' },
   dim: { intervals: [0, 3, 6], penalty: 0.04, br: '°', intl: 'dim' },
   sus4: { intervals: [0, 5, 7], penalty: 0.05, br: 'sus4', intl: 'sus4' },
+  '7sus4': { intervals: [0, 5, 7, 10], penalty: 0.05, br: '7sus4', intl: '7sus4' },
 };
 
 export const VOCABULARIES = {
   basico: ['maj', 'min'],
-  completo: ['maj', 'min', '7', 'maj7', 'm7', 'dim', 'sus4'],
+  completo: ['maj', 'min', '7', 'maj7', 'm7', 'dim', 'sus4', '7sus4'],
 };
 
 /** Perfil de uma nota com seus harmônicos (1..6), dobrado em classes de altura. */
