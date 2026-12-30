@@ -1,3 +1,5 @@
+import { detectChords } from './detector/detector.js';
+
 export type ChordSegment = {
   startSeconds: number;
   chord: string | null;
@@ -7,12 +9,10 @@ export type ChordSegment = {
 export type WavAnalysis = {
   durationSeconds: number;
   sampleRate: number;
+  /** Tonalidade estimada (ex.: "G", "Am"), ou null se não houver acordes. */
+  key: string | null;
   chords: ChordSegment[];
 };
-
-const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-const FRAME_SIZE = 4096;
-const SEGMENT_SECONDS = 2;
 
 function readFourCC(view: DataView, offset: number): string {
   return String.fromCharCode(
@@ -36,73 +36,6 @@ function decodePcmSample(view: DataView, offset: number, format: number, bits: n
   }
   if (bits === 32) return view.getInt32(offset, true) / 2147483648;
   throw new Error(`WAV PCM de ${bits} bits não é suportado.`);
-}
-
-function fft(real: Float64Array, imaginary: Float64Array): void {
-  const size = real.length;
-  for (let i = 1, j = 0; i < size; i += 1) {
-    let bit = size >> 1;
-    for (; j & bit; bit >>= 1) j ^= bit;
-    j ^= bit;
-    if (i < j) {
-      [real[i], real[j]] = [real[j], real[i]];
-      [imaginary[i], imaginary[j]] = [imaginary[j], imaginary[i]];
-    }
-  }
-
-  for (let length = 2; length <= size; length <<= 1) {
-    const angle = (-2 * Math.PI) / length;
-    const stepReal = Math.cos(angle);
-    const stepImaginary = Math.sin(angle);
-    for (let start = 0; start < size; start += length) {
-      let factorReal = 1;
-      let factorImaginary = 0;
-      const half = length >> 1;
-      for (let offset = 0; offset < half; offset += 1) {
-        const even = start + offset;
-        const odd = even + half;
-        const oddReal = real[odd] * factorReal - imaginary[odd] * factorImaginary;
-        const oddImaginary = real[odd] * factorImaginary + imaginary[odd] * factorReal;
-        real[odd] = real[even] - oddReal;
-        imaginary[odd] = imaginary[even] - oddImaginary;
-        real[even] += oddReal;
-        imaginary[even] += oddImaginary;
-        const nextReal = factorReal * stepReal - factorImaginary * stepImaginary;
-        factorImaginary = factorReal * stepImaginary + factorImaginary * stepReal;
-        factorReal = nextReal;
-      }
-    }
-  }
-}
-
-function detectChord(pitchEnergy: number[]): { chord: string | null; confidence: number } {
-  const total = pitchEnergy.reduce((sum, value) => sum + value, 0);
-  if (total < 1e-8) return { chord: null, confidence: 0 };
-
-  const norm = Math.sqrt(pitchEnergy.reduce((sum, value) => sum + value * value, 0));
-  if (!norm) return { chord: null, confidence: 0 };
-  const normalized = pitchEnergy.map((value) => value / norm);
-  let best = { chord: null as string | null, confidence: 0 };
-
-  for (let root = 0; root < 12; root += 1) {
-    for (const quality of ['major', 'minor'] as const) {
-      const third = (root + (quality === 'major' ? 4 : 3)) % 12;
-      const fifth = (root + 7) % 12;
-      const template = Array.from({ length: 12 }, (_, pitch) =>
-        pitch === root ? 1 : pitch === third ? 0.8 : pitch === fifth ? 0.65 : 0.12
-      );
-      const templateNorm = Math.sqrt(template.reduce((sum, value) => sum + value * value, 0));
-      const confidence = normalized.reduce((sum, value, pitch) => sum + value * template[pitch], 0) / templateNorm;
-      if (confidence > best.confidence) {
-        best = {
-          chord: `${NOTE_NAMES[root]}${quality === 'minor' ? 'm' : ''}`,
-          confidence,
-        };
-      }
-    }
-  }
-
-  return best.confidence >= 0.55 ? best : { ...best, chord: null };
 }
 
 export function analyzePcmWav(buffer: ArrayBuffer): WavAnalysis {
@@ -153,47 +86,24 @@ export function analyzePcmWav(buffer: ArrayBuffer): WavAnalysis {
 
   const sampleCount = Math.floor(dataLength / blockAlign);
   const durationSeconds = sampleCount / sampleRate;
-  const samplesPerSegment = sampleRate * SEGMENT_SECONDS;
   const bytesPerSample = Math.ceil(bitsPerSample / 8);
-  const chords: ChordSegment[] = [];
 
-  for (let segmentStart = 0; segmentStart < sampleCount; segmentStart += samplesPerSegment) {
-    const start = Math.max(
-      0,
-      Math.min(segmentStart + Math.floor(samplesPerSegment / 2) - FRAME_SIZE / 2, sampleCount - FRAME_SIZE)
-    );
-
-    const real = new Float64Array(FRAME_SIZE);
-    const imaginary = new Float64Array(FRAME_SIZE);
-    for (let i = 0; i < FRAME_SIZE; i += 1) {
-      const frameSample = start + i;
-      if (frameSample >= sampleCount) continue;
-      let sample = 0;
-      for (let channel = 0; channel < channels; channel += 1) {
-        const sampleOffset = dataOffset + frameSample * blockAlign + channel * bytesPerSample;
-        sample += decodePcmSample(view, sampleOffset, format, bitsPerSample);
-      }
-      const window = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (FRAME_SIZE - 1));
-      real[i] = (sample / channels) * window;
+  // Mistura os canais em mono para o detector.
+  const mono = new Float32Array(sampleCount);
+  for (let frame = 0; frame < sampleCount; frame += 1) {
+    let sample = 0;
+    for (let channel = 0; channel < channels; channel += 1) {
+      sample += decodePcmSample(view, dataOffset + frame * blockAlign + channel * bytesPerSample, format, bitsPerSample);
     }
-
-    fft(real, imaginary);
-    const pitchEnergy = Array.from({ length: 12 }, () => 0);
-    for (let bin = 1; bin < FRAME_SIZE / 2; bin += 1) {
-      const frequency = (bin * sampleRate) / FRAME_SIZE;
-      if (frequency < 55 || frequency > 1600) continue;
-      const midi = Math.round(69 + 12 * Math.log2(frequency / 440));
-      const pitchClass = ((midi % 12) + 12) % 12;
-      pitchEnergy[pitchClass] += Math.hypot(real[bin], imaginary[bin]);
-    }
-
-    const detected = detectChord(pitchEnergy);
-    chords.push({
-      startSeconds: segmentStart / sampleRate,
-      chord: detected.chord,
-      confidence: detected.confidence,
-    });
+    mono[frame] = sample / channels;
   }
 
-  return { durationSeconds, sampleRate, chords };
+  const result = detectChords(mono, sampleRate, { vocabulary: 'completo', notation: 'br' });
+  const chords: ChordSegment[] = result.chords.map((segment) => ({
+    startSeconds: segment.start,
+    chord: segment.chord === 'N' ? null : segment.chord,
+    confidence: segment.confidence,
+  }));
+
+  return { durationSeconds, sampleRate, key: result.key ? result.key.name : null, chords };
 }

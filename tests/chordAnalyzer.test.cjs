@@ -40,6 +40,38 @@ test('detects a synthetic C-major chord from PCM WAV', () => {
   assert.ok(analysis.chords[0].confidence > 0.8);
 });
 
+function chordSamples(progression, sampleRate = 22050, secondsEach = 2) {
+  // progression: lista de listas de frequências (Hz); cada nota com 4 harmônicos
+  const out = [];
+  for (const freqs of progression) {
+    for (let i = 0; i < sampleRate * secondsEach; i += 1) {
+      const t = i / sampleRate;
+      let v = 0;
+      for (const f of freqs) for (let h = 1; h <= 4; h += 1) v += Math.sin(2 * Math.PI * f * h * t) / h;
+      out.push(v / (freqs.length * 2));
+    }
+  }
+  return out;
+}
+
+const hz = (midi) => 440 * 2 ** ((midi - 69) / 12);
+
+test('detects seventh chords instead of simplifying them', () => {
+  // G7 (G2 baixo + G3 B3 D4 F4) -> C (C2 + C3 E3 G3) -> G7 -> C
+  const g7 = [43, 55, 59, 62, 65].map(hz);
+  const c = [36, 48, 52, 55].map(hz);
+  const analysis = analyzePcmWav(createWav(chordSamples([g7, c, g7, c]), 22050));
+  assert.deepEqual(analysis.chords.map((s) => s.chord), ['G7', 'C', 'G7', 'C']);
+  assert.equal(analysis.key, 'C');
+});
+
+test('reports the bass of an inversion (D/F#)', () => {
+  const g = [43, 55, 59, 62].map(hz);
+  const dOverFSharp = [42, 50, 54, 57].map(hz); // F#2 no baixo + D3 F#3 A3
+  const analysis = analyzePcmWav(createWav(chordSamples([g, dOverFSharp, g, dOverFSharp]), 22050));
+  assert.ok(analysis.chords.some((s) => s.chord === 'D/F#'), analysis.chords.map((s) => s.chord).join(' '));
+});
+
 test('keeps silence unclassified', () => {
   const analysis = analyzePcmWav(createWav(new Array(44100).fill(0)));
   assert.equal(analysis.chords[0].chord, null);
