@@ -50,13 +50,20 @@ const QUICK_ACTIONS: { label: QuickAction; icon: string; color: string }[] = [
   { label: 'Metrônomo', icon: 'metronome', color: '#38bdf8' },
 ];
 
-function transposeChord(chord: string, semitones: number): string {
-  const match = chord.match(/^([A-G](?:#|b)?)(.*)$/);
-  if (!match) return chord;
-  const root = FLAT_NOTES[match[1]] ?? match[1];
+function transposeNote(note: string, semitones: number): string {
+  const root = FLAT_NOTES[note] ?? note;
   const index = NOTES.indexOf(root);
-  if (index < 0) return chord;
-  return `${NOTES[((index + semitones) % 12 + 12) % 12]}${match[2]}`;
+  if (index < 0) return note;
+  return NOTES[((index + semitones) % 12 + 12) % 12];
+}
+
+function transposeChord(chord: string, semitones: number): string {
+  const match = chord.match(/^([A-G](?:#|b)?)([^/]*)(?:\/([A-G](?:#|b)?))?$/);
+  if (!match) return chord;
+  const [, root, quality, bass] = match;
+  if (NOTES.indexOf(FLAT_NOTES[root] ?? root) < 0) return chord;
+  const bassPart = bass ? `/${transposeNote(bass, semitones)}` : '';
+  return `${transposeNote(root, semitones)}${quality}${bassPart}`;
 }
 
 function formatTime(seconds: number): string {
@@ -232,7 +239,7 @@ export default function App() {
   }, [genre, query, songs]);
 
   const genres = useMemo(() => ['Todos', ...new Set(songs.map((song) => song.style))], [songs]);
-  const currentKey = activeSong?.chords.find((segment) => segment.chord)?.chord ?? activeSong?.key ?? '—';
+  const currentKey = activeSong?.key ?? '—';
   const chordIndex = activeSong
     ? activeSong.chords.findIndex((segment, index) => {
         const nextStart = activeSong.chords[index + 1]?.startSeconds ?? Number.POSITIVE_INFINITY;
@@ -345,12 +352,14 @@ export default function App() {
       const analyzedSong = {
         ...activeSong,
         durationSeconds: analysis.durationSeconds,
-        key: analysis.chords.find((segment) => segment.chord)?.chord ?? '—',
+        key: analysis.key ?? '—',
+        bpm: analysis.bpm ? Math.max(40, Math.min(240, analysis.bpm)) : activeSong.bpm,
         chords: analysis.chords,
       };
       setSongs((current) => current.map((song) => (song.id === analyzedSong.id ? analyzedSong : song)));
       setActiveSong(analyzedSong);
       setDurationSeconds(analysis.durationSeconds);
+      if (analysis.bpm) setBpm(analyzedSong.bpm);
       setNotice(
         analysis.chords.some((segment) => segment.chord)
           ? `Análise WAV concluída (${analysis.sampleRate} Hz). A detecção é estimada e pode errar em áudio polifônico.`
