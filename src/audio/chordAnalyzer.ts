@@ -112,6 +112,7 @@ export function analyzePcmWav(buffer: ArrayBuffer): WavAnalysis {
     ...(segment.bar != null ? { bar: segment.bar, beat: segment.beat } : {}),
   }));
 
-  const bpm = result.tempo && result.tempo.quantized ? Math.round(result.tempo.bpm) : null;
+  const tempo = result.tempo as { bpm?: number; quantized: boolean } | null;
+  const bpm = tempo && tempo.quantized && tempo.bpm ? Math.round(tempo.bpm) : null;
   return { durationSeconds, sampleRate, key: result.key ? result.key.name : null, bpm, chords };
 }
