@@ -353,11 +353,13 @@ export default function App() {
         ...activeSong,
         durationSeconds: analysis.durationSeconds,
         key: analysis.key ?? '—',
+        bpm: analysis.bpm ? Math.max(40, Math.min(240, analysis.bpm)) : activeSong.bpm,
         chords: analysis.chords,
       };
       setSongs((current) => current.map((song) => (song.id === analyzedSong.id ? analyzedSong : song)));
       setActiveSong(analyzedSong);
       setDurationSeconds(analysis.durationSeconds);
+      if (analysis.bpm) setBpm(analyzedSong.bpm);
       setNotice(
         analysis.chords.some((segment) => segment.chord)
           ? `Análise WAV concluída (${analysis.sampleRate} Hz). A detecção é estimada e pode errar em áudio polifônico.`

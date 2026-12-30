@@ -1,4 +1,5 @@
 import { createFFT } from './fft.js';
+import { estimateTempo, snapToBars } from './tempo.js';
 import { buildCandidates, chordName, estimateKey, noteName, prefersFlats } from './chords.js';
 
 const TARGET_RATE = 11025;
@@ -71,6 +72,8 @@ function findPeaks(mag, rate, n, fMin, fMax) {
  * @param {boolean} [options.detectBass=true] indica inversões (ex.: D/F#)
  * @param {number} [options.minDuration=0.5] duração mínima de um acorde, em segundos
  * @param {number} [options.stickiness=0.95] 0..1; maior = menos trocas de acorde
+ * @param {boolean} [options.tempo=true] estima o BPM e encaixa os acordes em compassos
+ * @param {number} [options.beatsPerBar=4] tempos por compasso
  * @param {number} [options.smoothing=1.0] janela (s) do filtro de mediana; maior ignora mais a melodia
  * @param {(fraction:number)=>void} [options.onProgress]
  */
@@ -82,6 +85,8 @@ export function detectChords(samples, sampleRate, options = {}) {
     minDuration = 0.5,
     stickiness = 0.95,
     smoothing = 1.0,
+    tempo: useTempo = true,
+    beatsPerBar = 4,
     onProgress,
   } = options;
 
@@ -93,7 +98,7 @@ export function detectChords(samples, sampleRate, options = {}) {
   const duration = samples.length / sampleRate;
 
   if (frameCount === 0) {
-    return { chords: [], key: null, tuning: 0, duration, frames: [] };
+    return { chords: [], key: null, tempo: null, tuning: 0, duration };
   }
 
   // ---- 1ª passada: espectro, picos e energia de cada quadro ----
@@ -219,51 +224,125 @@ export function detectChords(samples, sampleRate, options = {}) {
 
   // ---- Viterbi: escolhe a sequência mais provável, evitando trocas espúrias ----
   const temperature = 0.04;
-  const stay = Math.log(Math.min(0.999, Math.max(0.5, stickiness)));
-  const change = Math.log((1 - Math.exp(stay)) / (K - 1));
-  let prev = new Float64Array(K);
-  for (let k = 0; k < K; k++) prev[k] = scores[0][k] / temperature;
-  const back = new Array(frameCount);
-  back[0] = new Int32Array(K).fill(-1);
-  for (let f = 1; f < frameCount; f++) {
-    let bestPrev = 0;
-    for (let k = 1; k < K; k++) if (prev[k] > prev[bestPrev]) bestPrev = k;
-    const cur = new Float64Array(K);
-    const bp = new Int32Array(K);
-    for (let k = 0; k < K; k++) {
-      const viaStay = prev[k] + stay;
-      const viaChange = prev[bestPrev] + change;
-      if (viaStay >= viaChange || bestPrev === k) {
-        cur[k] = viaStay; bp[k] = k;
-      } else {
-        cur[k] = viaChange; bp[k] = bestPrev;
+  const viterbi = (rows, stayProb, temp = temperature) => {
+    const len = rows.length;
+    const stay = Math.log(Math.min(0.999, Math.max(0.5, stayProb)));
+    const change = Math.log((1 - Math.exp(stay)) / (K - 1));
+    let prev = new Float64Array(K);
+    for (let k = 0; k < K; k++) prev[k] = rows[0][k] / temp;
+    const back = new Array(len);
+    for (let f = 1; f < len; f++) {
+      let bestPrev = 0;
+      for (let k = 1; k < K; k++) if (prev[k] > prev[bestPrev]) bestPrev = k;
+      const cur = new Float64Array(K);
+      const bp = new Int32Array(K);
+      for (let k = 0; k < K; k++) {
+        const viaStay = prev[k] + stay;
+        const viaChange = prev[bestPrev] + change;
+        if (viaStay >= viaChange || bestPrev === k) { cur[k] = viaStay; bp[k] = k; }
+        else { cur[k] = viaChange; bp[k] = bestPrev; }
+        cur[k] += rows[f][k] / temp;
       }
-      cur[k] += scores[f][k] / temperature;
+      prev = cur;
+      back[f] = bp;
+      if (onProgress && f % 256 === 0) onProgress(0.7 + 0.25 * (f / len));
     }
-    prev = cur;
-    back[f] = bp;
-    if (onProgress && f % 256 === 0) onProgress(0.7 + 0.25 * (f / frameCount));
-  }
-  const path = new Int32Array(frameCount);
-  let last = 0;
-  for (let k = 1; k < K; k++) if (prev[k] > prev[last]) last = k;
-  path[frameCount - 1] = last;
-  for (let f = frameCount - 1; f > 0; f--) path[f - 1] = back[f][path[f]];
+    const out = new Int32Array(len);
+    let last = 0;
+    for (let k = 1; k < K; k++) if (prev[k] > prev[last]) last = k;
+    out[len - 1] = last;
+    for (let f = len - 1; f > 0; f--) out[f - 1] = back[f][out[f]];
+    return out;
+  };
 
-  // ---- segmentos ----
+  // ---- andamento: se for confiável, a decisão de troca de acorde é batida a batida ----
+  const tempoEst = useTempo ? estimateTempo(samples, sampleRate) : null;
+  const gridMode = !!tempoEst && tempoEst.confidence >= 0.2;
   const frameTime = (f) => Math.min(duration, f * hopSeconds + (n / rate) / 2 - hopSeconds / 2);
+  const frameAt = (t) => (t - (n / rate) / 2 + hopSeconds / 2) / hopSeconds;
+  const clampFrame = (f) => Math.max(0, Math.min(frameCount - 1, f));
+
   let segments = [];
-  for (let f = 0; f < frameCount; f++) {
-    const k = path[f];
-    const lastSeg = segments[segments.length - 1];
-    if (lastSeg && lastSeg.k === k) lastSeg.endFrame = f;
-    else segments.push({ k, startFrame: f, endFrame: f });
+  if (gridMode) {
+    const P = tempoEst.period;
+    const ph = tempoEst.phase;
+    const k0 = ph > P / 2 ? -1 : 0;
+    const beatStarts = [];
+    for (let k = k0; ph + k * P < duration - 0.3 * P; k++) beatStarts.push(ph + k * P);
+    const beatRows = [];
+    const buf = [];
+    // energia de cada batida no tempo (sem o borrão dos quadros)
+    const beatEnergy = beatStarts.map((t0) => {
+      const a = Math.max(0, Math.floor((t0 + 0.1 * P) * rate));
+      const b = Math.min(data.length, Math.floor((t0 + P) * rate));
+      let e = 0;
+      for (let i = a; i < b; i++) e += data[i] * data[i];
+      return b > a ? Math.sqrt(e / (b - a)) : 0;
+    });
+    const sortedEnergy = [...beatEnergy].sort((x, y) => x - y);
+    const beatSilence = Math.max(silence, 0.15 * sortedEnergy[sortedEnergy.length >> 1]);
+    let beatIndex = -1;
+    for (const t0 of beatStarts) {
+      beatIndex++;
+      // só quadros cuja janela de análise cabe (quase toda) dentro da batida
+      const L = n / rate;
+      let f0 = clampFrame(Math.ceil(frameAt(t0 + L / 2 - 0.05)));
+      let f1 = clampFrame(Math.floor(frameAt(t0 + P - L / 2 + 0.05)));
+      if (f1 < f0) f0 = f1 = clampFrame(Math.round(frameAt(t0 + Math.min(P, L) / 2 + 0.02)));
+      // mediana por nota dentro da batida: uma nota de melodia curta não decide o acorde
+      const v = new Float64Array(12);
+      for (let i = 0; i < 12; i++) {
+        buf.length = 0;
+        for (let f = f0; f <= f1; f++) buf.push(normalizeFrame(treble[f])[i]);
+        buf.sort((x, y) => x - y);
+        v[i] = buf[buf.length >> 1];
+      }
+      const c = normalizeFrame(v);
+      const en = beatEnergy[beatIndex];
+      const row = new Float64Array(K);
+      let empty = true;
+      for (let i = 0; i < 12; i++) if (c[i] > 0) { empty = false; break; }
+      // o baixo costuma tocar a fundamental: dá um bônus ao acorde cuja raiz é a nota grave da batida
+      const bc = new Float64Array(12);
+      for (let f = f0; f <= f1; f++) for (let i = 0; i < 12; i++) bc[i] += bassChroma[f][i];
+      const bcn = normalizeFrame(bc);
+      for (let k = 0; k < K; k++) {
+        let dot = 0;
+        for (let i = 0; i < 12; i++) dot += c[i] * candidates[k].template[i];
+        row[k] = dot - candidates[k].penalty + (candidates[k].root >= 0 ? 0.15 * bcn[candidates[k].root] : 0);
+      }
+      if (empty || en < beatSilence) row[N_INDEX] = 2;
+      else row[N_INDEX] = Math.min(row[N_INDEX], 0.75);
+      beatRows.push(row);
+    }
+    const bpath = viterbi(beatRows, Math.min(0.9, stickiness - 0.2), 0.03);
+    for (let i = 0; i < bpath.length; i++) {
+      const sf = clampFrame(Math.round(frameAt(beatStarts[i])));
+      const ef = clampFrame(Math.round(frameAt(beatStarts[i] + P)) - 1);
+      const lastSeg = segments[segments.length - 1];
+      if (lastSeg && lastSeg.k === bpath[i]) lastSeg.endFrame = Math.max(lastSeg.endFrame, ef);
+      else segments.push({ k: bpath[i], startFrame: Math.min(sf, ef), endFrame: Math.max(sf, ef) });
+    }
+    // garante que os trechos não se sobreponham nem deixem buracos de quadros
+    for (let i = 1; i < segments.length; i++) {
+      segments[i].startFrame = Math.min(segments[i].endFrame, segments[i - 1].endFrame + 1);
+    }
+    segments[0].startFrame = 0;
+    segments[segments.length - 1].endFrame = frameCount - 1;
+  } else {
+    const path = viterbi(scores, stickiness);
+    for (let f = 0; f < frameCount; f++) {
+      const k = path[f];
+      const lastSeg = segments[segments.length - 1];
+      if (lastSeg && lastSeg.k === k) lastSeg.endFrame = f;
+      else segments.push({ k, startFrame: f, endFrame: f });
+    }
   }
 
-  // remove acordes curtos demais (junta ao vizinho)
+  // remove acordes curtos demais (junta ao vizinho); no modo grade, cada acorde já dura ao menos 1 batida
   const minFrames = Math.max(1, Math.round(minDuration / hopSeconds));
   let changed = true;
-  while (changed && segments.length > 1) {
+  while (!gridMode && changed && segments.length > 1) {
     changed = false;
     for (let i = 0; i < segments.length; i++) {
       const s = segments[i];
@@ -363,8 +442,17 @@ export function detectChords(samples, sampleRate, options = {}) {
   });
   if (chords.length) chords[0].start = 0;
 
+  // ---- compassos ----
+  let tempo = null;
+  if (tempoEst) {
+    const quantized = gridMode && chords.some((c) => c.chord !== 'N');
+    let downbeat = 0;
+    if (quantized) ({ downbeat } = snapToBars(chords, tempoEst, { beatsPerBar }));
+    tempo = { bpm: tempoEst.bpm, confidence: tempoEst.confidence, beatsPerBar, downbeat, firstBeat: round3(tempoEst.phase), quantized };
+  }
+
   onProgress?.(1);
-  return { chords, key, tuning: round3(tuning * 100) /* cents */, duration: round3(duration) };
+  return { chords, key, tempo, tuning: round3(tuning * 100) /* cents */, duration: round3(duration) };
 }
 
 function round3(x) {

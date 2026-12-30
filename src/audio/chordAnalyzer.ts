@@ -4,6 +4,9 @@ export type ChordSegment = {
   startSeconds: number;
   chord: string | null;
   confidence: number;
+  /** Compasso (1, 2, 3…) e tempo dentro do compasso (1–4); só quando o andamento é confiável. */
+  bar?: number;
+  beat?: number;
 };
 
 export type WavAnalysis = {
@@ -11,6 +14,8 @@ export type WavAnalysis = {
   sampleRate: number;
   /** Tonalidade estimada (ex.: "G", "Am"), ou null se não houver acordes. */
   key: string | null;
+  /** Andamento estimado em BPM, ou null se não for confiável. */
+  bpm: number | null;
   chords: ChordSegment[];
 };
 
@@ -99,11 +104,14 @@ export function analyzePcmWav(buffer: ArrayBuffer): WavAnalysis {
   }
 
   const result = detectChords(mono, sampleRate, { vocabulary: 'completo', notation: 'br' });
-  const chords: ChordSegment[] = result.chords.map((segment) => ({
+  type Timed = { bar?: number; beat?: number }; // campos extras do detector (JavaScript)
+  const chords: ChordSegment[] = (result.chords as Array<(typeof result.chords)[number] & Timed>).map((segment) => ({
     startSeconds: segment.start,
     chord: segment.chord === 'N' ? null : segment.chord,
     confidence: segment.confidence,
+    ...(segment.bar != null ? { bar: segment.bar, beat: segment.beat } : {}),
   }));
 
-  return { durationSeconds, sampleRate, key: result.key ? result.key.name : null, chords };
+  const bpm = result.tempo && result.tempo.quantized ? Math.round(result.tempo.bpm) : null;
+  return { durationSeconds, sampleRate, key: result.key ? result.key.name : null, bpm, chords };
 }

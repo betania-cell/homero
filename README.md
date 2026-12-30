@@ -7,7 +7,7 @@ Aplicativo Expo para organizar músicas locais, praticar acordes e reproduzir á
 - Importação de arquivos de áudio do dispositivo e reprodução/pausa, navegação entre faixas, busca e remoção.
 - Biblioteca e contagem de sessões salvas localmente no aparelho.
 - Transposição dos acordes exibidos, ajuste de capotraste, repetição da faixa e metrônomo por vibração.
-- Análise de acordes no próprio aparelho para WAV PCM (8/16/24/32 bits) e WAV float de 32 bits, usando o módulo `src/audio/detector` (origem: repositório `detector-acordes`). Detecta maiores, menores, 7, 7M, m7, °, sus4, inversões (ex.: D/F#), tom da música e afinação da gravação.
+- Análise de acordes no próprio aparelho para WAV PCM (8/16/24/32 bits) e WAV float de 32 bits, usando o módulo `src/audio/detector` (origem: repositório `detector-acordes`). Detecta maiores, menores, 7, 7M, m7, °, sus4, inversões (ex.: D/F#), tom da música, afinação da gravação e o **BPM**, que passa a ajustar o metrônomo; cada acorde recebe compasso e tempo.
 - Controles de navegação entre Início, Biblioteca, Prática e Perfil.
 
 ## Limitações conhecidas

@@ -72,6 +72,26 @@ test('reports the bass of an inversion (D/F#)', () => {
   assert.ok(analysis.chords.some((s) => s.chord === 'D/F#'), analysis.chords.map((s) => s.chord).join(' '));
 });
 
+test('estimates BPM and places chords in bars', () => {
+  const sampleRate = 22050;
+  const beat = 0.5; // 120 BPM, um acorde por compasso (2 s)
+  const g = [43, 55, 59, 62].map(hz);
+  const c = [36, 48, 52, 55].map(hz);
+  const out = chordSamples([g, c, g, c, g, c], sampleRate, 2);
+  // bumbo em cada batida
+  for (let t = 0; t < out.length / sampleRate - 0.25; t += beat) {
+    for (let i = 0; i < 0.2 * sampleRate; i += 1) {
+      out[Math.floor(t * sampleRate) + i] += 0.5 * Math.sin(2 * Math.PI * (50 + 70 * Math.exp(-i / (0.03 * sampleRate))) * (i / sampleRate)) * Math.exp(-i / (0.06 * sampleRate));
+    }
+  }
+  let peak = 0;
+  for (const v of out) peak = Math.max(peak, Math.abs(v));
+  const analysis = analyzePcmWav(createWav(out.map((v) => v / peak * 0.9), sampleRate));
+  assert.ok(analysis.bpm !== null && Math.abs(analysis.bpm - 120) <= 2, String(analysis.bpm));
+  const real = analysis.chords.filter((s) => s.chord);
+  assert.deepEqual(real.slice(0, 4).map((s) => [s.bar, s.beat]), [[1, 1], [2, 1], [3, 1], [4, 1]]);
+});
+
 test('keeps silence unclassified', () => {
   const analysis = analyzePcmWav(createWav(new Array(44100).fill(0)));
   assert.equal(analysis.chords[0].chord, null);
