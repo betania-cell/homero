@@ -74,6 +74,9 @@ function findPeaks(mag, rate, n, fMin, fMax) {
  * @param {number} [options.stickiness=0.95] 0..1; maior = menos trocas de acorde
  * @param {boolean} [options.tempo=true] estima o BPM e encaixa os acordes em compassos
  * @param {number} [options.beatsPerBar=4] tempos por compasso
+ * @param {number} [options.keyPrior=0] bônus (ex.: 0.03) aos acordes do tom, usando o tom da 1ª passada; desligado por padrão (não melhorou na música real testada)
+ * @param {number} [options.bpm] BPM já conhecido (pula a estimativa)
+ * @param {number} [options.firstBeat=0] instante (s) de uma batida conhecida, usado junto com bpm
  * @param {number} [options.smoothing=1.0] janela (s) do filtro de mediana; maior ignora mais a melodia
  * @param {(fraction:number)=>void} [options.onProgress]
  */
@@ -87,6 +90,10 @@ export function detectChords(samples, sampleRate, options = {}) {
     smoothing = 1.0,
     tempo: useTempo = true,
     beatsPerBar = 4,
+    bpm: bpmHint,
+    firstBeat: firstBeatHint = 0,
+    keyPrior = 0,
+    key: keyHint = null,
     onProgress,
   } = options;
 
@@ -201,6 +208,16 @@ export function detectChords(samples, sampleRate, options = {}) {
   const candidates = buildCandidates(vocabulary);
   const K = candidates.length;
   const N_INDEX = K - 1;
+  // bônus aos acordes do tom (graus diatônicos), quando o tom já é conhecido
+  const DIATONIC = {
+    major: { 0: ['maj'], 2: ['min', 'm7'], 4: ['min', 'm7'], 5: ['maj'], 7: ['maj', '7'], 9: ['min', 'm7'], 11: ['dim'] },
+    minor: { 0: ['min', 'm7'], 3: ['maj'], 5: ['min', 'm7'], 7: ['min', 'm7'], 8: ['maj'], 10: ['maj', '7'] },
+  };
+  const prior = candidates.map((cand) => {
+    if (!keyHint || cand.root < 0 || !keyPrior) return 0;
+    const degree = (((cand.root - keyHint.tonic) % 12) + 12) % 12;
+    return DIATONIC[keyHint.mode][degree]?.includes(cand.quality) ? keyPrior : 0;
+  });
   let maxEnergy = 0;
   for (let f = 0; f < frameCount; f++) if (energy[f] > maxEnergy) maxEnergy = energy[f];
   const silence = maxEnergy * 0.03; // ~ -30 dB
@@ -215,7 +232,7 @@ export function detectChords(samples, sampleRate, options = {}) {
       const cand = candidates[k];
       let dot = 0;
       for (let i = 0; i < 12; i++) dot += c[i] * cand.template[i];
-      row[k] = dot - cand.penalty;
+      row[k] = dot - cand.penalty + prior[k];
     }
     if (empty || energy[f] < silence) row[N_INDEX] = 2; // silêncio
     else row[N_INDEX] = Math.min(row[N_INDEX], 0.75); // ruído "chapado"
@@ -256,7 +273,10 @@ export function detectChords(samples, sampleRate, options = {}) {
   };
 
   // ---- andamento: se for confiável, a decisão de troca de acorde é batida a batida ----
-  const tempoEst = useTempo ? estimateTempo(samples, sampleRate) : null;
+  const tempoEst = !useTempo ? null
+    : bpmHint > 0
+      ? { bpm: bpmHint, confidence: 1, period: 60 / bpmHint, phase: (((firstBeatHint % (60 / bpmHint)) + 60 / bpmHint) % (60 / bpmHint)) }
+      : estimateTempo(samples, sampleRate);
   const gridMode = !!tempoEst && tempoEst.confidence >= 0.2;
   const frameTime = (f) => Math.min(duration, f * hopSeconds + (n / rate) / 2 - hopSeconds / 2);
   const frameAt = (t) => (t - (n / rate) / 2 + hopSeconds / 2) / hopSeconds;
@@ -309,7 +329,7 @@ export function detectChords(samples, sampleRate, options = {}) {
       for (let k = 0; k < K; k++) {
         let dot = 0;
         for (let i = 0; i < 12; i++) dot += c[i] * candidates[k].template[i];
-        row[k] = dot - candidates[k].penalty + (candidates[k].root >= 0 ? 0.15 * bcn[candidates[k].root] : 0);
+        row[k] = dot - candidates[k].penalty + prior[k] + (candidates[k].root >= 0 ? 0.15 * bcn[candidates[k].root] : 0);
       }
       if (empty || en < beatSilence) row[N_INDEX] = 2;
       else row[N_INDEX] = Math.min(row[N_INDEX], 0.75);
@@ -449,6 +469,11 @@ export function detectChords(samples, sampleRate, options = {}) {
     let downbeat = 0;
     if (quantized) ({ downbeat } = snapToBars(chords, tempoEst, { beatsPerBar }));
     tempo = { bpm: tempoEst.bpm, confidence: tempoEst.confidence, beatsPerBar, downbeat, firstBeat: round3(tempoEst.phase), quantized };
+  }
+
+  // 2ª passada: com o tom conhecido, os acordes do tom ganham um pequeno bônus
+  if (keyPrior && !keyHint && keyRaw) {
+    return detectChords(samples, sampleRate, { ...options, key: { tonic: keyRaw.tonic, mode: keyRaw.mode } });
   }
 
   onProgress?.(1);
